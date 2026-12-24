@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fieldwork}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fieldwork}
+      POSTGRES_DB: ${POSTGRES_DB:-fieldwork}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fieldwork}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fieldwork}:${POSTGRES_PASSWORD:-fieldwork}@postgres:5432/${POSTGRES_DB:-fieldwork}
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      MAX_RETRIES_PER_TASK: 1
+      MAX_PEER_QUESTIONS_PER_RUN: 1
+      MAX_PEER_HOPS: 1
+      MAX_ORCHESTRATOR_LOOPS: 1
+      MAX_CONCURRENT_WORKERS: 4
+      MAX_CONCURRENT_RUNS: 3
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             python /seed/seed_data.py &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    volumes:
+      - ./seed:/seed:ro
+
+  worker:
+    build: ./backend
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fieldwork}:${POSTGRES_PASSWORD:-fieldwork}@postgres:5432/${POSTGRES_DB:-fieldwork}
+      REDIS_URL: redis://redis:6379/0
+      MAX_RETRIES_PER_TASK: 1
+      MAX_PEER_QUESTIONS_PER_RUN: 1
+      MAX_PEER_HOPS: 1
+      MAX_ORCHESTRATOR_LOOPS: 1
+      MAX_CONCURRENT_WORKERS: 4
+      MAX_CONCURRENT_RUNS: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: python -m app.services.worker
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
