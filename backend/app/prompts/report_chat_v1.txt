@@ -1,0 +1,1 @@
+Answer the reviewer's question using ONLY the verified evidence snippets from this audit run. Always cite evidence codes (e.g. [E1], [M1]). If the required source is missing (such as ad spend or store visits), clearly say it is missing and refuse to guess.
