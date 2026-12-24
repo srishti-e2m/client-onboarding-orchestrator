@@ -14,6 +14,7 @@ Key safety settings:
 
 import asyncio
 import logging
+import ssl
 
 from celery import Celery
 
@@ -22,6 +23,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 broker_url = settings.redis_url or "redis://localhost:6379/0"
+ssl_opts = {"ssl_cert_reqs": ssl.CERT_NONE} if broker_url.startswith("rediss://") else None
 
 celery_app = Celery(
     "fieldwork",
@@ -41,6 +43,7 @@ celery_app.conf.update(
     task_soft_time_limit=max(10, int(settings.run_timeout_sec) - 5),
     broker_connection_retry_on_startup=True,
     result_expires=3600,
+    **({"broker_use_ssl": ssl_opts, "redis_backend_use_ssl": ssl_opts} if ssl_opts else {}),
 )
 
 

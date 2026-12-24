@@ -88,9 +88,9 @@ def enqueue_run(run_id: str) -> str:
             logger.info("Dispatched run %s via Celery broker", run_id)
             return "celery_redis"
         except Exception as exc:
-            logger.warning("Celery dispatch failed (%s); falling back to Redis/async for %s", exc, run_id)
-
-    if settings.redis_url:
+            logger.exception("Celery dispatch failed (%s); falling back to bounded async pool for %s", exc, run_id)
+            # Do NOT push to the raw redis_queue list when TASK_QUEUE_MODE=celery — no BLPOP worker is listening.
+    elif settings.redis_url:
         try:
             import redis  # type: ignore
 
