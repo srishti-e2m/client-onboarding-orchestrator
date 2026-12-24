@@ -35,8 +35,8 @@ All `/api/*` audit routes require a signed Bearer token from `POST /api/auth/log
 ```mermaid
 flowchart LR
   UI["Next.js on Vercel<br/>(polls every 2s)"] -->|"HTTPS + Bearer JWT"| API["FastAPI on Railway<br/>(HTTP 202 + run_id)"]
-  API -->|"LPUSH / RPUSH"| Redis["Redis 7 Queue"]
-  Redis -->|"BLPOP"| Worker["Async Queue Worker<br/>(bounded semaphore)"]
+  API -->|"TASK_QUEUE_MODE=celery"| Redis["Redis 7 Broker / Queue"]
+  Redis -->|"acks_late · prefetch=1"| Worker["Celery / Async Worker<br/>(max 4 slots)"]
   Worker --> Tools["Read-only Tools / MCP<br/>& Optional LLM API"]
   API --> PG["PostgreSQL 16<br/>(durable record book)"]
   Worker --> PG
@@ -159,6 +159,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `AUTH_SECRET_KEY` | Yes (prod) | `.env` / Railway | Random 64-char hex string |
 | `DATABASE_URL` | Yes | `.env` (auto) / Railway | `${{Postgres.DATABASE_URL}}` on Railway |
 | `REDIS_URL` | Optional | `.env` (auto) / Railway | `${{Redis.REDIS_URL}}` on Railway; omit to run in-process |
+| `TASK_QUEUE_MODE` | Optional | `.env` / Railway | `celery` (live prod) or `redis` (lightweight worker) |
 | `CORS_ORIGINS` | Yes (prod) | `.env` / Railway | Exact Vercel URL (`https://client-onboarding-orchestrator.vercel.app`) |
 | `NEXT_PUBLIC_API_URL` | Yes | Vercel | Exact Railway backend URL (no trailing slash) |
 | `LLM_PROVIDER` | Optional | `.env` / Railway | `none` (default), `gemini`, or `openai` |
@@ -197,9 +198,11 @@ cd ../frontend
 npm install && npm run typecheck && npm run build
 ```
 
-- **Local pytest:** `21/21 passed`
-- **GitHub Actions CI (PR #1):** `4/4 checks passed` (`ruff`, `pytest`, `tsc --noEmit`, `next build`)
-- **Live production smoke test (Vercel + Railway + Redis Worker + Postgres):** `15/15 checks passed` (HTTP 200, 401 guard, login JWT, Redis dispatch, idempotent replay, worker lock, partial `3/4` merge, `E6/E7` exclusion, `E2` peer context, grounded chat refusals).
+- **Backend test suite:** `22` unit & integration tests (including Celery safety config, anti-loop caps, auth, merger, MCP adapter & API lifecycle)
+- **GitHub Actions CI (PR #1, #2, #3):** `4/4 checks passed` (`ruff`, `pytest`, `tsc --noEmit`, `next build`)
+- **Live production smoke tests (Vercel + Railway + Celery + Redis + Postgres):**
+  - Core end-to-end (`15/15 passed`): HTTP 200, 401 guard, JWT login, idempotent replay, partial `3/4` merge, `E6/E7` exclusion, `E2` peer context, grounded chat refusals.
+  - Live Celery broker (`4/4 passed`): `execution_mode=celery_redis_worker`, `dispatch_mode=celery_redis`, Client B `4/4 → 3` actions locked cleanly.
 
 ---
 
@@ -216,9 +219,10 @@ client-onboarding-orchestrator/
 │   ├── app/
 │   │   ├── api/               # routes.py (REST endpoints + auth + connector status)
 │   │   ├── models/            # db_models.py (SQLAlchemy), schemas.py (Pydantic v2)
-│   │   ├── services/          # orchestrator, worker, limits, merger, specialists, mcp_adapter, llm, auth, chat, planner, url_utils, sample_data
+│   │   ├── services/          # orchestrator, celery_app, worker, limits, merger, specialists, mcp_adapter, llm, auth, chat, planner, url_utils, sample_data
 │   │   └── prompts/           # planner_v1.txt, specialist_summary_v1.txt, report_chat_v1.txt
 │   ├── migrations/            # Alembic 0001_initial_schema.py
+│   ├── pytest.ini             # asyncio fixture loop scope config
 │   └── tests/                 # test_api, test_auth, test_connectors, test_limits, test_merger
 ├── seed/seed_data.py          # Idempotent client + demo user loader
 ├── .github/workflows/ci.yml   # GitHub Actions (ruff + pytest + typecheck + build)
