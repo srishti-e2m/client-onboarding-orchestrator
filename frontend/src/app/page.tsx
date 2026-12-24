@@ -57,8 +57,10 @@ export default function HomePage() {
     if (!user) return;
     let alive = true;
     setLoading(true);
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const savedRunId = params?.get("run");
     Promise.all([api.getSamples(), api.getLimits()])
-      .then(([s, lim]) => {
+      .then(async ([s, lim]) => {
         if (!alive) return;
         setSamples(s);
         setLimits(lim);
@@ -66,6 +68,24 @@ export default function HomePage() {
         if (def) {
           setSelectedKey(def.key);
           setIntake({ ...def.intake, budget_cap_usd: 0.5 });
+        }
+        // Reload durable run/report from PostgreSQL when refreshing with ?run=<id>
+        if (savedRunId) {
+          try {
+            const st = await api.getRunStatus(savedRunId);
+            if (!alive) return;
+            setRunStatus(st);
+            if (st.report_locked) {
+              const rep = await api.getReport(savedRunId);
+              if (!alive) return;
+              setReport(rep);
+              setScreen("report");
+            } else {
+              setScreen("progress");
+            }
+          } catch {
+            if (typeof window !== "undefined") window.history.replaceState({}, "", window.location.pathname);
+          }
         }
       })
       .catch((e) => alive && setError(e instanceof Error ? e.message : "Could not connect to backend API."))
@@ -140,6 +160,9 @@ export default function HomePage() {
       });
       const s = await api.getRunStatus(res.run_id);
       setRunStatus(s);
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", `${window.location.pathname}?run=${encodeURIComponent(res.run_id)}`);
+      }
       setScreen("progress");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Approval blocked.");
@@ -155,6 +178,7 @@ export default function HomePage() {
     setReport(null);
     setError(null);
     setOverageApproved(false);
+    if (typeof window !== "undefined") window.history.replaceState({}, "", window.location.pathname);
     if (def) setIntake({ ...def.intake, budget_cap_usd: 0.5 });
     setScreen("intake");
   }

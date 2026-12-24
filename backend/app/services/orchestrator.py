@@ -52,24 +52,25 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _append_event(db: Session, run_id: str, time_sec: float, actor: str, message: str, tag: str = "info", evidence: list[str] | None = None, detail: str | None = None) -> None:
-    run = db.get(Run, run_id)
-    if not run:
-        return
-    events = list(run.events_json or [])
-    events.append(
-        {
-            "id": f"LOG-{len(events) + 1}",
-            "time_sec": round(time_sec, 1),
-            "actor": actor,
-            "message": message,
-            "tag": tag,
-            "evidence_codes": evidence or [],
-            "detail": detail,
-        }
-    )
-    run.events_json = events
-    db.commit()
+def _append_event(run_id: str, time_sec: float, actor: str, message: str, tag: str = "info", evidence: list[str] | None = None, detail: str | None = None) -> None:
+    with SessionLocal() as db:
+        run = db.get(Run, run_id)
+        if not run:
+            return
+        events = list(run.events_json or [])
+        events.append(
+            {
+                "id": f"LOG-{len(events) + 1}",
+                "time_sec": round(time_sec, 1),
+                "actor": actor,
+                "message": message,
+                "tag": tag,
+                "evidence_codes": evidence or [],
+                "detail": detail,
+            }
+        )
+        run.events_json = events
+        db.commit()
 
 
 def enqueue_run(run_id: str) -> str:
@@ -156,7 +157,6 @@ async def execute_run(run_id: str) -> None:
             run.max_workers_cap = tracker.max_concurrent_workers
             db.commit()
             _append_event(
-                db,
                 run_id,
                 0.0,
                 "Orchestrator",
@@ -166,7 +166,15 @@ async def execute_run(run_id: str) -> None:
 
             worker_sem = asyncio.Semaphore(tracker.max_concurrent_workers)
             obs_by_agent = {o["agent"]: o for o in sample["raw_observations"]}
-            peer_state: dict = {"status": "none", "evidence_code": None}
+            task_ids = {spec: t.id for spec, t in tasks_by_spec.items()}
+            client_id = client.id
+            client_hosts = list(client.approved_hosts_json or [])
+            social_post = client.social_post
+            social_destination = client.social_destination
+            target_url = client.target_url
+            comparison_url = client.comparison_url
+            no_peer_reply = bool(run.no_peer_reply)
+            is_timeout = run.scenario == "timeout"
 
             async def _run_peer_relay() -> None:
                 await asyncio.sleep(2.0 / speed)
@@ -175,48 +183,48 @@ async def execute_run(run_id: str) -> None:
                     # Explicit anti-loop enforcement!
                     tracker.consume_peer_question(hop_number=1)
                 except GuardrailViolation as gv:
-                    _append_event(db, run_id, 2.0, "Guardrail", gv.message, tag="warn")
+                    _append_event(run_id, 2.0, "Guardrail", gv.message, tag="warn")
                     return
 
                 pr_id = f"{run_id}:{px['request_code']}"
-                db_pr = PeerRequest(
-                    id=pr_id,
-                    run_id=run_id,
-                    request_code=px["request_code"],
-                    from_agent=px["from_agent"],
-                    to_agent=px["to_agent"],
-                    hop_number=1,
-                    target_url=px["target_url"],
-                    question=px["question"],
-                    deadline_sec=2.0,
-                    status="pending",
-                )
-                db.add(db_pr)
-                r = db.get(Run, run_id)
-                if r:
-                    r.peer_questions_used = tracker.peer_questions_used
-                    r.peer_hops_used = tracker.peer_hops_used
-                db.commit()
+                with SessionLocal() as p_db:
+                    p_db.add(
+                        PeerRequest(
+                            id=pr_id,
+                            run_id=run_id,
+                            request_code=px["request_code"],
+                            from_agent=px["from_agent"],
+                            to_agent=px["to_agent"],
+                            hop_number=1,
+                            target_url=px["target_url"],
+                            question=px["question"],
+                            deadline_sec=2.0,
+                            status="pending",
+                        )
+                    )
+                    r = p_db.get(Run, run_id)
+                    if r:
+                        r.peer_questions_used = tracker.peer_questions_used
+                        r.peer_hops_used = tracker.peer_hops_used
+                    p_db.commit()
                 _append_event(
-                    db,
                     run_id,
                     2.0,
                     "SEO → Orchestrator → Website",
                     f"Request {px['request_code']}: \"{px['question']}\" (hop 1/{tracker.max_peer_hops}, 2s demo deadline).",
                     tag="relay",
-                    detail=f"Scoped to client {client.id}, run {run_id}. Recursive hops blocked.",
+                    detail=f"Scoped to client {client_id}, run {run_id}. Recursive hops blocked.",
                 )
 
-                if run.no_peer_reply:
+                if no_peer_reply:
                     await asyncio.sleep(2.0 / speed)
-                    p = db.get(PeerRequest, pr_id)
-                    if p and p.status == "pending":
-                        p.status = "timed_out"
-                        p.closed_at = _utcnow()
-                        db.commit()
-                    peer_state.update({"status": "timed_out", "evidence_code": None})
+                    with SessionLocal() as p_db:
+                        p = p_db.get(PeerRequest, pr_id)
+                        if p and p.status == "pending":
+                            p.status = "timed_out"
+                            p.closed_at = _utcnow()
+                            p_db.commit()
                     _append_event(
-                        db,
                         run_id,
                         4.0,
                         "Orchestrator",
@@ -226,16 +234,15 @@ async def execute_run(run_id: str) -> None:
                     )
                 else:
                     await asyncio.sleep(1.0 / speed)
-                    p = db.get(PeerRequest, pr_id)
-                    if p and p.status == "pending":
-                        p.status = "answered"
-                        p.answer_text = px["answer_text"]
-                        p.evidence_code = px["evidence_code"]
-                        p.closed_at = _utcnow()
-                        db.commit()
-                    peer_state.update({"status": "answered", "evidence_code": px["evidence_code"]})
+                    with SessionLocal() as p_db:
+                        p = p_db.get(PeerRequest, pr_id)
+                        if p and p.status == "pending":
+                            p.status = "answered"
+                            p.answer_text = px["answer_text"]
+                            p.evidence_code = px["evidence_code"]
+                            p.closed_at = _utcnow()
+                            p_db.commit()
                     _append_event(
-                        db,
                         run_id,
                         3.0,
                         "Website → Orchestrator → SEO",
@@ -247,24 +254,23 @@ async def execute_run(run_id: str) -> None:
 
             async def _run_live_check(spec_id: str) -> str | None:
                 """Run real read-only tool (MCP -> httpx -> safe fallback note) without breaking demos."""
-                hosts = list(client.approved_hosts_json or [])
                 try:
                     if spec_id == "social":
-                        res = compare_social_post(client.social_post, client.social_destination, client.target_url)
+                        res = compare_social_post(social_post, social_destination, target_url)
                         return f"[Social tool] {res['post_word_count']} words; links_to_listing={res['links_to_primary_listing']}; offer_detail={res['mentions_offer_detail']}."
                     if not settings.live_fetch_enabled:
                         return None
                     if spec_id == "website":
                         if is_mcp_configured():
-                            mcp_ev = await call_website_audit_mcp("audit_page_structure", client.target_url, hosts)
+                            mcp_ev = await call_website_audit_mcp("audit_page_structure", target_url, client_hosts)
                             return f"[MCP live] {mcp_ev['observation_text'][:180]}"
-                        info = await inspect_website_page(client.target_url, hosts)
+                        info = await inspect_website_page(target_url, client_hosts)
                         return f"[Live HTTP] title='{info['title'][:60]}', directions_link={info['has_directions_link']}, verify_marker={info['has_verify_placeholder']}."
                     if spec_id == "seo":
-                        info = await inspect_seo_page(client.target_url, hosts)
+                        info = await inspect_seo_page(target_url, client_hosts)
                         return f"[Live SEO] meta_desc={info['meta_description_present']}, headings={len(info['heading_outline'])}, verify_hits={info['faq_verify_hits']}."
-                    if spec_id == "competitors" and client.comparison_url:
-                        info = await compare_benchmark(client.target_url, client.comparison_url, hosts)
+                    if spec_id == "competitors" and comparison_url:
+                        info = await compare_benchmark(target_url, comparison_url, client_hosts)
                         return f"[Live benchmark] client_h1={len(info['client_page']['h1'])}, bench_h1={len(info['benchmark_page']['h1'])}."
                 except Exception as exc:
                     return f"[Live check fallback] {type(exc).__name__}: kept curated reference note."
@@ -275,28 +281,28 @@ async def execute_run(run_id: str) -> None:
                     if not force_timeout_twice:
                         live_note = await _run_live_check(spec_id)
                         await asyncio.sleep(duration_sec / speed)
-                        t = db.get(Task, tasks_by_spec[spec_id].id)
-                        r = db.get(Run, run_id)
-                        if not t or not r or r.report_locked:
-                            if r:
-                                r.late_writes_rejected += 1
-                                db.commit()
-                            return
                         obs = dict(obs_by_agent[spec_id])
                         if live_note:
                             obs["live_tool_note"] = live_note
-                        t.status = "succeeded"
-                        t.elapsed_sec = duration_sec
-                        t.ended_at = _utcnow()
-                        t.current_tool = "MCP / live check completed" if (settings.live_fetch_enabled and live_note) else "Completed · saved observation"
-                        t.raw_observation_json = obs
-                        t.segments_json = [{"type": "done", "from": 0.0, "to": duration_sec, "label": f"Done · {duration_sec:.0f}s"}]
-                        db.commit()
+                        with SessionLocal() as s_db:
+                            t = s_db.get(Task, task_ids[spec_id])
+                            r = s_db.get(Run, run_id)
+                            if not t or not r or r.report_locked:
+                                if r:
+                                    r.late_writes_rejected += 1
+                                    s_db.commit()
+                                return
+                            t.status = "succeeded"
+                            t.elapsed_sec = duration_sec
+                            t.ended_at = _utcnow()
+                            t.current_tool = "MCP / live check completed" if (settings.live_fetch_enabled and live_note) else "Completed · saved observation"
+                            t.raw_observation_json = obs
+                            t.segments_json = [{"type": "done", "from": 0.0, "to": duration_sec, "label": f"Done · {duration_sec:.0f}s"}]
+                            s_db.commit()
                         _append_event(
-                            db,
                             run_id,
                             duration_sec,
-                            t.specialist.title(),
+                            spec_id.title(),
                             "Finished and returned 1 verified observation.",
                             tag="done",
                             evidence=obs["evidence_codes"],
@@ -306,52 +312,54 @@ async def execute_run(run_id: str) -> None:
 
                     # Attempt 1 timeout
                     await asyncio.sleep(6.0 / speed)
-                    t = db.get(Task, tasks_by_spec[spec_id].id)
-                    if not t:
-                        return
-                    if not tracker.allow_retry(current_attempts=t.attempts, error_is_temporary=True):
-                        t.status = "failed"
-                        t.ended_at = _utcnow()
-                        db.commit()
-                        return
-                    t.status = "retrying"
-                    t.elapsed_sec = 6.0
-                    t.current_tool = "Attempt 1 timed out · backoff queued"
-                    t.segments_json = [{"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"}]
-                    db.commit()
-                    _append_event(db, run_id, 6.0, "Social", "Attempt 1 of 2 timed out. Other specialists continue uninterrupted.", tag="error")
+                    with SessionLocal() as s_db:
+                        t = s_db.get(Task, task_ids[spec_id])
+                        if not t:
+                            return
+                        if not tracker.allow_retry(current_attempts=t.attempts, error_is_temporary=True):
+                            t.status = "failed"
+                            t.ended_at = _utcnow()
+                            s_db.commit()
+                            return
+                        t.status = "retrying"
+                        t.elapsed_sec = 6.0
+                        t.current_tool = "Attempt 1 timed out · backoff queued"
+                        t.segments_json = [{"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"}]
+                        s_db.commit()
+                    _append_event(run_id, 6.0, "Social", "Attempt 1 of 2 timed out. Other specialists continue uninterrupted.", tag="error")
 
                     await asyncio.sleep(1.0 / speed)
-                    t = db.get(Task, tasks_by_spec[spec_id].id)
-                    if not t:
-                        return
-                    t.status = "running"
-                    t.attempts = 2
-                    t.current_tool = "Retry 2 of 2 (hard retry cap enforced)"
-                    t.segments_json = [
-                        {"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"},
-                        {"type": "retrying", "from": 7.0, "to": 7.0, "label": "Attempt 2 of 2"},
-                    ]
-                    db.commit()
-                    _append_event(db, run_id, 7.0, "Social", f"Retrying alone — Attempt 2 of 2 (max_retries_per_task={tracker.max_retries_per_task}).", tag="warn")
+                    with SessionLocal() as s_db:
+                        t = s_db.get(Task, task_ids[spec_id])
+                        if not t:
+                            return
+                        t.status = "running"
+                        t.attempts = 2
+                        t.current_tool = "Retry 2 of 2 (hard retry cap enforced)"
+                        t.segments_json = [
+                            {"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"},
+                            {"type": "retrying", "from": 7.0, "to": 7.0, "label": "Attempt 2 of 2"},
+                        ]
+                        s_db.commit()
+                    _append_event(run_id, 7.0, "Social", f"Retrying alone — Attempt 2 of 2 (max_retries_per_task={tracker.max_retries_per_task}).", tag="warn")
 
                     await asyncio.sleep(6.0 / speed)
-                    t = db.get(Task, tasks_by_spec[spec_id].id)
-                    if not t:
-                        return
-                    t.status = "failed"
-                    t.elapsed_sec = 13.0
-                    t.ended_at = _utcnow()
-                    t.error_code = "TIMEOUT_RETRY_EXHAUSTED"
-                    t.error_message = "Timed out on attempt 1 and retry attempt 2. Excluded as unknown."
-                    t.current_tool = "Closed · timed out twice (excluded)"
-                    t.segments_json = [
-                        {"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"},
-                        {"type": "timeout", "from": 7.0, "to": 13.0, "label": "Attempt 2 timeout"},
-                    ]
-                    db.commit()
+                    with SessionLocal() as s_db:
+                        t = s_db.get(Task, task_ids[spec_id])
+                        if not t:
+                            return
+                        t.status = "failed"
+                        t.elapsed_sec = 13.0
+                        t.ended_at = _utcnow()
+                        t.error_code = "TIMEOUT_RETRY_EXHAUSTED"
+                        t.error_message = "Timed out on attempt 1 and retry attempt 2. Excluded as unknown."
+                        t.current_tool = "Closed · timed out twice (excluded)"
+                        t.segments_json = [
+                            {"type": "timeout", "from": 0.0, "to": 6.0, "label": "Attempt 1 timeout"},
+                            {"type": "timeout", "from": 7.0, "to": 13.0, "label": "Attempt 2 timeout"},
+                        ]
+                        s_db.commit()
                     _append_event(
-                        db,
                         run_id,
                         13.0,
                         "Social",
@@ -360,7 +368,6 @@ async def execute_run(run_id: str) -> None:
                         detail="No Social finding or E6/E7 evidence enters the merged report.",
                     )
 
-            is_timeout = run.scenario == "timeout"
             coros = [
                 _run_specialist("website", 5.0, False),
                 _run_specialist("seo", 6.0, False),
@@ -373,20 +380,22 @@ async def execute_run(run_id: str) -> None:
             try:
                 await asyncio.wait_for(asyncio.gather(*coros), timeout=deadline)
             except asyncio.TimeoutError:
-                _append_event(db, run_id, 16.0, "Orchestrator", "Hard deadline reached; closing open tasks.", tag="warn")
-                for t in db.query(Task).filter(Task.run_id == run_id).all():
-                    if t.status in {"queued", "running", "retrying"}:
-                        t.status = "timed_out"
-                        t.ended_at = _utcnow()
-                        t.current_tool = "Closed by run deadline"
-                db.commit()
+                _append_event(run_id, 16.0, "Orchestrator", "Hard deadline reached; closing open tasks.", tag="warn")
+                with SessionLocal() as d_db:
+                    for t in d_db.query(Task).filter(Task.run_id == run_id).all():
+                        if t.status in {"queued", "running", "retrying"}:
+                            t.status = "timed_out"
+                            t.ended_at = _utcnow()
+                            t.current_tool = "Closed by run deadline"
+                    d_db.commit()
 
             # Settle & merge once (with anti-loop check)
             try:
                 tracker.consume_orchestrator_loop()
-            except GuardrailViolation:
-                pass
+            except GuardrailViolation as gv:
+                _append_event(run_id, 14.0 if is_timeout else 9.0, "Guardrail", gv.message, tag="warn")
             await asyncio.sleep(0.8 / speed)
+            db.expire_all()
             await settle_run(db, run_id, client, sample, tracker)
         except Exception as exc:
             logger.exception("Orchestrator failed on run %s: %s", run_id, exc)
@@ -528,7 +537,6 @@ async def settle_run(db: Session, run_id: str, client: Client, sample: dict, tra
     )
     db.commit()
     _append_event(
-        db,
         run_id,
         14.0 if run.scenario == "timeout" else 9.0,
         "Orchestrator",

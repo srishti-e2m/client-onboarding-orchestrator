@@ -1,11 +1,13 @@
 """Optional server-side LLM adapter with strict timeout and deterministic fallback."""
 
+import logging
 from pathlib import Path
 
 import httpx
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 
@@ -37,25 +39,25 @@ async def maybe_polish_summary(fallback_text: str, facts: list[str], timeout_sec
                 r.raise_for_status()
                 text = r.json()["choices"][0]["message"]["content"].strip()
                 return (text or fallback_text, bool(text))
-        except Exception:
+        except Exception as exc:
+            logger.warning("OpenAI summary polish failed; falling back to template: %s", type(exc).__name__)
             return (fallback_text, False)
 
     if settings.llm_provider == "gemini" and settings.gemini_api_key:
         prompt = load_prompt("specialist_summary_v1.txt") + "\n\nFacts:\n" + "\n".join(f"- {f}" for f in facts)
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.gemini_model}:generateContent?key={settings.gemini_api_key}"
-        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
         try:
             async with httpx.AsyncClient(timeout=limit) as client:
                 r = await client.post(
                     url,
+                    headers={"x-goog-api-key": settings.gemini_api_key},
                     json={"contents": [{"parts": [{"text": prompt}]}]},
                 )
                 r.raise_for_status()
                 text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return (text or fallback_text, bool(text))
-        except Exception:
+        except Exception as exc:
+            logger.warning("Gemini summary polish failed; falling back to template: %s", type(exc).__name__)
             return (fallback_text, False)
 
     return (fallback_text, False)
