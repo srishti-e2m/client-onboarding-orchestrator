@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = "sqlite:///./fieldwork.db"
     redis_url: str = ""
+    task_queue_mode: str = "redis"  # "redis" (lightweight BLPOP worker) | "celery" (Celery + Redis broker)
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # Optional server-side model API (never exposed to browser; deterministic fallback when blank)
