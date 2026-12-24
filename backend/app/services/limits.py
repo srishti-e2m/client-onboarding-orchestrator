@@ -93,7 +93,11 @@ def public_limits_snapshot() -> dict:
             "max_concurrent_workers": settings.max_concurrent_workers,
             "max_concurrent_runs": settings.max_concurrent_runs,
             "max_requests_per_minute": settings.max_requests_per_minute,
-            "execution_mode": "redis_queue_worker" if settings.redis_url else "async_semaphore_pool",
+            "execution_mode": (
+                "celery_redis_worker"
+                if (settings.redis_url and settings.task_queue_mode.lower() == "celery")
+                else ("redis_queue_worker" if settings.redis_url else "async_semaphore_pool")
+            ),
         },
         "timeouts_sec": {
             "tool": settings.tool_timeout_sec,

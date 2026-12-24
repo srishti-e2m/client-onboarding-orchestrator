@@ -51,3 +51,12 @@ def test_connectors_status_endpoint():
         assert r.status_code == 200
         ids = {c["id"] for c in r.json()["connectors"]}
         assert {"postgres", "redis", "http_tools", "social_tool", "mcp", "llm", "ads"}.issubset(ids)
+
+
+def test_celery_app_safety_configuration():
+    from app.services.celery_app import celery_app
+
+    assert celery_app.conf.task_acks_late is True
+    assert celery_app.conf.task_reject_on_worker_lost is True
+    assert celery_app.conf.worker_prefetch_multiplier == 1
+    assert "fieldwork.execute_run" in celery_app.tasks

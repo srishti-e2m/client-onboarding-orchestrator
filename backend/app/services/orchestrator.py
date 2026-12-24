@@ -75,9 +75,21 @@ def _append_event(run_id: str, time_sec: float, actor: str, message: str, tag: s
 
 def enqueue_run(run_id: str) -> str:
     """
-    Push run_id to Redis queue if REDIS_URL is configured and reachable.
-    Otherwise schedule directly inside the FastAPI async event loop with bounded semaphore.
+    Dispatch run_id via:
+    1. Celery + Redis broker when TASK_QUEUE_MODE=celery and REDIS_URL is configured.
+    2. Lightweight Redis list queue when REDIS_URL is configured.
+    3. Bounded in-process async pool (daemon thread fallback for sync endpoints/CI).
     """
+    if settings.redis_url and settings.task_queue_mode.lower() == "celery":
+        try:
+            from app.services.celery_app import execute_run_task
+
+            execute_run_task.delay(run_id)
+            logger.info("Dispatched run %s via Celery broker", run_id)
+            return "celery_redis"
+        except Exception as exc:
+            logger.warning("Celery dispatch failed (%s); falling back to Redis/async for %s", exc, run_id)
+
     if settings.redis_url:
         try:
             import redis  # type: ignore

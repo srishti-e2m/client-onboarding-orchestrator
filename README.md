@@ -44,7 +44,10 @@ flowchart LR
 
 - **Frontend (`frontend/`):** Warm editorial studio UI (*Fieldwork* — linen canvas, serif display headings, botanical teal & terracotta accents). Features Login, Intake, Plan Approval, Live Progress, Chaptered Report (`01 Overall` → `02 Specialist sections` → `03 Deduplication` → `04 Prioritised suggestions` → `05 Guardrails & log`), Evidence Drawer, Architecture & Limits Drawer, Follow-up Chat, `.md` export, and print CSS.
 - **Backend (`backend/`):** FastAPI with strict Pydantic v2 validation, `PBKDF2-SHA256` + signed `HS256` Bearer auth, idempotent plan approval (`HTTP 202`), SSRF domain allowlist with redirect checks, deterministic code deduplication/quarantine/ranking (`P1 → P2 → P3`), and grounded evidence-only chat.
-- **Queue & Worker:** Lightweight **Redis queue + bounded `asyncio.Semaphore` worker container** (`backend/app/services/worker.py`). Isolates background execution from FastAPI without heavy Celery broker overhead, and falls back gracefully to an in-process daemon-thread pool when `REDIS_URL` is absent (e.g. unit tests & CI).
+- **Queue & Worker (two modes via `TASK_QUEUE_MODE`):**
+  - `TASK_QUEUE_MODE=redis` *(default, zero overhead)*: Lightweight **Redis queue + bounded `asyncio.Semaphore` worker** (`backend/app/services/worker.py`).
+  - `TASK_QUEUE_MODE=celery` *(crash-safe broker)*: **Celery 5.4 + Redis broker** (`backend/app/services/celery_app.py`) with `task_acks_late=True`, `task_reject_on_worker_lost=True`, `worker_prefetch_multiplier=1`, and hard/soft time limits. Start worker with: `celery -A app.services.celery_app worker --loglevel=info --concurrency=4`.
+  - Falls back gracefully to an in-process daemon-thread pool when `REDIS_URL` is blank (e.g. unit tests & CI).
 - **Seed Data (`seed/seed_data.py`):** Idempotently loads **Third Wave Coffee** (`Sample A`) and **Blue Tokai Coffee Roasters** (`Sample B`) plus both demo user accounts on startup.
 
 See [`DECISIONS.md`](./DECISIONS.md) for the full 9-section architectural trade-offs write-up.
