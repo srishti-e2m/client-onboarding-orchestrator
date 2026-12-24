@@ -10,6 +10,7 @@ Async orchestrator with:
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -34,15 +35,17 @@ logger = logging.getLogger(__name__)
 REDIS_QUEUE_KEY = "fieldwork:run_queue"
 
 # Process-wide bounded concurrency guards
-_run_semaphore: asyncio.Semaphore | None = None
+_run_semaphores: dict[int, asyncio.Semaphore] = {}
 _active_tasks: set[asyncio.Task] = set()
 
 
 def _get_run_semaphore() -> asyncio.Semaphore:
-    global _run_semaphore
-    if _run_semaphore is None:
-        _run_semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
-    return _run_semaphore
+    loop_id = id(asyncio.get_running_loop())
+    sem = _run_semaphores.get(loop_id)
+    if sem is None:
+        sem = asyncio.Semaphore(settings.max_concurrent_runs)
+        _run_semaphores[loop_id] = sem
+    return sem
 
 
 def _utcnow() -> datetime:
@@ -85,9 +88,19 @@ def enqueue_run(run_id: str) -> str:
         except Exception as exc:
             logger.warning("Redis unavailable (%s); falling back to bounded async pool for %s", exc, run_id)
 
-    task = asyncio.create_task(execute_run(run_id))
-    _active_tasks.add(task)
-    task.add_done_callback(_active_tasks.discard)
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(execute_run(run_id))
+        _active_tasks.add(task)
+        task.add_done_callback(_active_tasks.discard)
+    except RuntimeError:
+        # Called from a sync FastAPI threadpool (e.g. without Redis in CI/unit tests)
+        thread = threading.Thread(
+            target=lambda: asyncio.run(execute_run(run_id)),
+            name=f"fieldwork-run-{run_id}",
+            daemon=True,
+        )
+        thread.start()
     return "async_semaphore_pool"
 
 
