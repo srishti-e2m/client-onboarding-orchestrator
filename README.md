@@ -2,6 +2,13 @@
 
 An agency-ready multi-agent client onboarding audit system. A new client signs, a human approves a tailored plan, **4 specialists run in parallel** (`Website`, `SEO`, `Social`, `Competitors`) inside strict **anti-loop and concurrency limits**, failures are handled honestly as **unknown**, findings are **deduplicated with deterministic code**, and account managers get one **proof-backed report with follow-up chat**.
 
+## Live Deployment
+
+- **Frontend (Vercel):** https://client-onboarding-orchestrator.vercel.app
+- **Backend API (Railway):** https://client-onboarding-orchestrator-production.up.railway.app
+- **API Docs (Swagger):** https://client-onboarding-orchestrator-production.up.railway.app/docs
+- **Health & Live Limits:** https://client-onboarding-orchestrator-production.up.railway.app/health
+
 ## Quick Start (One Command)
 
 ```bash
