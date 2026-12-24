@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { EvidenceRecord, ReportData } from "@/lib/types";
 
@@ -28,7 +28,14 @@ export function ReportView({ report, onRefresh, onOpenEvidence, onBackToProgress
   const [chatInput, setChatInput] = useState<string>("");
   const [chatBusy, setChatBusy] = useState<boolean>(false);
   const [noteInput, setNoteInput] = useState<string>("");
+  const [noteBusy, setNoteBusy] = useState<boolean>(false);
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [report.messages.length]);
 
   const initials = report.client.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   const top = report.findings[0];
@@ -39,18 +46,33 @@ export function ReportView({ report, onRefresh, onOpenEvidence, onBackToProgress
   }
 
   async function handleReview(findingId: string, status: "reviewed" | "flagged" | "resolved") {
-    await api.reviewFinding(report.run_id, findingId, status);
-    await onRefresh();
-    flash(`Updated status → ${status}`);
+    if (reviewBusyId) return;
+    setReviewBusyId(findingId);
+    try {
+      await api.reviewFinding(report.run_id, findingId, status);
+      await onRefresh();
+      flash(`Updated status → ${status}`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Could not update review status");
+    } finally {
+      setReviewBusyId(null);
+    }
   }
 
   async function handleNoteSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!noteInput.trim()) return;
-    await api.addNote(report.run_id, "General report note", noteInput.trim(), "report");
-    setNoteInput("");
-    await onRefresh();
-    flash("Note saved to PostgreSQL");
+    if (!noteInput.trim() || noteBusy) return;
+    setNoteBusy(true);
+    try {
+      await api.addNote(report.run_id, "General report note", noteInput.trim(), "report");
+      setNoteInput("");
+      await onRefresh();
+      flash("Note saved to PostgreSQL");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Could not save note");
+    } finally {
+      setNoteBusy(false);
+    }
   }
 
   async function sendQuestion(q: string) {
@@ -356,8 +378,8 @@ export function ReportView({ report, onRefresh, onOpenEvidence, onBackToProgress
                         )}
                       </div>
                       <div className="no-print" style={{ display: "flex", gap: 6 }}>
-                        <button type="button" className="btn btn-sm" onClick={() => handleReview(f.id, "reviewed")}>Mark reviewed</button>
-                        <button type="button" className="btn btn-sm" onClick={() => handleReview(f.id, f.review_status === "flagged" ? "resolved" : "flagged")}>
+                        <button type="button" className="btn btn-sm" disabled={reviewBusyId === f.id} onClick={() => handleReview(f.id, "reviewed")}>Mark reviewed</button>
+                        <button type="button" className="btn btn-sm" disabled={reviewBusyId === f.id} onClick={() => handleReview(f.id, f.review_status === "flagged" ? "resolved" : "flagged")}>
                           {f.review_status === "flagged" ? "Resolve flag" : "Flag"}
                         </button>
                       </div>
@@ -393,7 +415,7 @@ export function ReportView({ report, onRefresh, onOpenEvidence, onBackToProgress
                   placeholder="Add a team review note (persisted in PostgreSQL)…"
                   style={{ flex: 1, padding: "8px 11px", borderRadius: 7, border: "1px solid var(--border-strong)" }}
                 />
-                <button type="submit" className="btn btn-sm btn-primary">Save note</button>
+                <button type="submit" className="btn btn-sm btn-primary" disabled={noteBusy}>{noteBusy ? "Saving…" : "Save note"}</button>
               </form>
               <div className="stack-8">
                 {report.reviews.map((r) => (
@@ -461,6 +483,7 @@ export function ReportView({ report, onRefresh, onOpenEvidence, onBackToProgress
                   )}
                 </div>
               ))}
+              <div ref={chatEndRef} />
             </div>
             <form
               onSubmit={(e) => { e.preventDefault(); sendQuestion(chatInput); }}

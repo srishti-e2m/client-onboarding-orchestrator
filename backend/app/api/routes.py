@@ -98,8 +98,16 @@ def get_limits() -> dict:
 
 
 @router.get("/connectors/status")
-def get_connectors_status() -> dict:
+def get_connectors_status(db: Session = Depends(get_db)) -> dict:
     """Honest, real-time connector readiness report (never fakes unconfigured integrations)."""
+    from sqlalchemy import text
+
+    pg_status = "connected"
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        pg_status = "unreachable"
+
     llm_ready = (
         (settings.llm_provider == "openai" and bool(settings.openai_api_key))
         or (settings.llm_provider == "gemini" and bool(settings.gemini_api_key))
@@ -116,7 +124,7 @@ def get_connectors_status() -> dict:
             redis_status = "unreachable"
     return {
         "connectors": [
-            {"id": "postgres", "label": "PostgreSQL / DB", "status": "connected", "detail": "Durable record book via SQLAlchemy + Alembic"},
+            {"id": "postgres", "label": "PostgreSQL / DB", "status": pg_status, "detail": "Live SELECT 1 health check via SQLAlchemy + Alembic"},
             {"id": "redis", "label": "Redis Queue + Worker", "status": redis_status, "detail": "Async job queue (falls back to bounded semaphore if offline)"},
             {"id": "http_tools", "label": "Web / SEO / Competitor (httpx + BS4)", "status": "live" if settings.live_fetch_enabled else "demo_snapshot", "detail": "SSRF-allowlisted read-only scraper (10s timeout)"},
             {"id": "social_tool", "label": "Social Comparator", "status": "live", "detail": "Real copy & destination URL analyzer (no private API needed)"},
@@ -259,7 +267,7 @@ def approve_plan(
         )
 
     plan.approved = True
-    plan.approved_by = payload.reviewer
+    plan.approved_by = user.full_name
     plan.approved_at = _utcnow()
     plan.budget_cap_usd = payload.budget_cap_usd
     plan.overage_approved = payload.overage_approved
@@ -302,7 +310,7 @@ def approve_plan(
             run_id=run_id,
             stage="plan",
             item_label=f"Plan v{plan.version}",
-            author=payload.reviewer,
+            author=user.full_name,
             entry_type="decision",
             note_text=f"Approved plan v{plan.version} (scenario={payload.scenario}, no_peer_reply={payload.no_peer_reply}). Run {run_id} queued.",
         )
@@ -547,7 +555,7 @@ def update_finding_review(
             finding_id=finding.id,
             stage="report",
             item_label=f"{finding.priority} · {finding.title}",
-            author=payload.author,
+            author=user.full_name,
             entry_type=entry_type,
             note_text=payload.note_text or default_text,
             resolved=(entry_type != "flag"),
@@ -572,7 +580,7 @@ def add_note(
         finding_id=payload.finding_id,
         stage=payload.stage,
         item_label=payload.item_label,
-        author=payload.author,
+        author=user.full_name,
         entry_type=payload.entry_type,
         note_text=payload.note_text,
         resolved=(payload.entry_type != "flag"),

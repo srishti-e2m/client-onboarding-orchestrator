@@ -14,6 +14,10 @@ from app.services.limits import public_limits_snapshot
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if settings.environment.lower() == "production" and (
+        settings.auth_secret_key.startswith("change-me") or len(settings.auth_secret_key) < 32
+    ):
+        raise RuntimeError("AUTH_SECRET_KEY must be set to a random 32+ character secret in production.")
     # Safe no-op when Alembic already applied migrations; keeps local dev & tests effortless
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
