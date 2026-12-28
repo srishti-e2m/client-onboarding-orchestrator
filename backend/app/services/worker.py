@@ -12,7 +12,7 @@ import os
 import redis  # type: ignore
 
 from app.config import settings
-from app.services.orchestrator import REDIS_QUEUE_KEY, execute_run
+from app.services.orchestrator import REDIS_QUEUE_KEY, execute_run, recover_stale_runs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [worker] %(levelname)s %(message)s")
 logger = logging.getLogger("fieldwork.worker")
@@ -27,6 +27,7 @@ async def worker_loop() -> None:
         settings.max_concurrent_workers,
         settings.max_retries_per_task,
     )
+    await recover_stale_runs()
     client = redis.from_url(redis_url, socket_timeout=5)
     sem = asyncio.Semaphore(settings.max_concurrent_runs)
     active: set[asyncio.Task] = set()

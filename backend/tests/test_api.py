@@ -49,6 +49,7 @@ def test_intake_validation_blocks_ssrf_and_unchecked_scope(client: TestClient, a
 
 def test_full_audit_lifecycle_idempotent_approval_and_chat(client: TestClient, auth_headers: dict):
     intake = dict(SAMPLE_CLIENTS["A"]["intake"])
+    intake["audit_mode"] = "demo"
     r_in = client.post("/api/intake", json=intake, headers=auth_headers)
     assert r_in.status_code == 201
     plan = r_in.json()

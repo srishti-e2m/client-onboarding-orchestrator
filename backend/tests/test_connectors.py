@@ -50,7 +50,7 @@ def test_connectors_status_endpoint():
         r = client.get("/api/connectors/status")
         assert r.status_code == 200
         ids = {c["id"] for c in r.json()["connectors"]}
-        assert {"postgres", "redis", "http_tools", "social_tool", "mcp", "llm", "ads"}.issubset(ids)
+        assert {"postgres", "redis", "http_tools", "social_tool", "mcp", "llm", "ga4_gsc_ads"}.issubset(ids)
 
 
 def test_celery_app_safety_configuration():
