@@ -78,7 +78,7 @@ async def generate_json_with_llm(prompt_name: str, context: dict, timeout_sec: f
     if not is_llm_configured():
         return (None, False)
     prompt = f"{load_prompt(prompt_name)}\n\nINPUT_JSON:\n{json.dumps(context, ensure_ascii=False, indent=2)}"
-    raw = await _call_provider(prompt, json_mode=True, max_tokens=1100, timeout_sec=timeout_sec)
+    raw = await _call_provider(prompt, json_mode=True, max_tokens=1800, timeout_sec=timeout_sec)
     if not raw:
         return (None, False)
     try:
