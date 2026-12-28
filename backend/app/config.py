@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-flash-lite-latest"
 
     # --- Mentor Review Guardrails: explicit loop & concurrency caps ---
     # 1. Anti-loop limits (stops specialist <-> orchestrator escalation loops)
