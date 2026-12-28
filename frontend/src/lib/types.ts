@@ -1,5 +1,22 @@
 export type SampleKey = "A" | "B";
+export type AuditMode = "demo" | "live";
 export type Screen = "intake" | "plan" | "progress" | "report";
+
+export interface AuthorizedSources {
+  allow_live_crawl: boolean;
+  ga4_sessions?: number | null;
+  ga4_conversions?: number | null;
+  conversion_label?: string;
+  gsc_clicks?: number | null;
+  gsc_impressions?: number | null;
+  revenue_amount?: number | null;
+  revenue_currency?: string;
+  revenue_period?: string;
+  social_reach?: number | null;
+  ad_spend?: number | null;
+  pagespeed_mobile_score?: number | null;
+  data_source_note?: string;
+}
 
 export interface LimitsSnapshot {
   anti_loop: {
@@ -30,7 +47,9 @@ export interface LimitsSnapshot {
 }
 
 export interface IntakePayload {
+  client_id?: string | null;
   name: string;
+  audit_mode: AuditMode;
   sample_key: SampleKey | null;
   target_url: string;
   objective: string;
@@ -38,10 +57,12 @@ export interface IntakePayload {
   market: string;
   comparison_url: string;
   social_post: string;
+  social_posts?: string[];
   social_destination: string;
   notes: string;
   scope_confirmed: boolean;
   budget_cap_usd?: number;
+  authorized_sources: AuthorizedSources;
 }
 
 export interface SampleBrief {
@@ -49,8 +70,18 @@ export interface SampleBrief {
   short_label: string;
   name: string;
   benchmark_label: string;
-  intake: IntakePayload;
+  intake: Omit<IntakePayload, "audit_mode" | "authorized_sources">;
   plain_objective: string;
+}
+
+export interface RunSummary {
+  id: string;
+  client_name: string;
+  audit_mode: AuditMode;
+  plan_version: number;
+  status: string;
+  report_locked: boolean;
+  started_at: string;
 }
 
 export interface SpecialistSpec {
@@ -69,12 +100,17 @@ export interface PlanData {
   client_id: string;
   client_name: string;
   sample_key: SampleKey | null;
+  audit_mode: AuditMode;
   version: number;
-  client_mode: "sample" | "custom";
+  client_mode: string;
+  status: string;
+  planner_engine: string;
+  revision_feedback: string | null;
   objective_summary: string;
   specialists: SpecialistSpec[];
   approved_urls: { label: string; url: string; approved: boolean }[];
   approved_hosts: string[];
+  authorized_sources?: AuthorizedSources;
   benchmark_missing: boolean;
   estimated_cost_usd: number;
   budget_cap_usd: number;
@@ -93,10 +129,12 @@ export interface TaskItem {
   max_attempts?: number;
   current_tool?: string;
   elapsed_sec: number;
+  measured_duration_sec?: number | null;
+  tool_calls?: { tool: string; status: string; duration_sec: number; error?: string }[];
   error_code?: string | null;
   error_message?: string | null;
   segments?: { type: string; from: number; to: number; label: string }[];
-  raw_observation?: Record<string, unknown> | null;
+  raw_observation?: Record<string, unknown> | Record<string, unknown>[] | null;
 }
 
 export interface RunEvent {
@@ -121,17 +159,48 @@ export interface PeerRequestData {
   evidence_code: string | null;
 }
 
+export interface ReviewDecisionPrompt {
+  id: string;
+  title: string;
+  reason: string;
+  options: ("approve" | "exclude" | "accept_limitation")[];
+  status: string;
+}
+
+export interface VerificationSummary {
+  engine: string;
+  summary: string;
+  conflicts: string[];
+  caveats: string[];
+  unavailable_metrics: string[];
+  decision_needed: boolean;
+  decision_prompts: ReviewDecisionPrompt[];
+  human_reviewed_by?: string;
+  human_note?: string;
+}
+
+export interface DataCoverageRow {
+  metric: string;
+  status: "measured" | "client_provided" | "simulated_demo" | "unavailable";
+  value: string;
+  source_needed: string;
+}
+
 export interface RunStatusData {
   id: string;
   client_id: string;
   client_name: string;
+  audit_mode: AuditMode;
   sample_key: SampleKey | null;
   plan_version: number;
   idempotency_key: string;
-  scenario: "timeout" | "success";
+  scenario: string;
   no_peer_reply: boolean;
   status: string;
   report_locked: boolean;
+  review_required: boolean;
+  review_decisions: ReviewDecisionPrompt[];
+  verification: VerificationSummary | null;
   guardrails: {
     peer_questions_used: number;
     peer_hops_used: number;
@@ -211,6 +280,7 @@ export interface ReviewEntry {
 export interface ReportData {
   id: string;
   run_id: string;
+  audit_mode: AuditMode;
   idempotency_key: string;
   plan_version: number;
   client: {
@@ -218,6 +288,8 @@ export interface ReportData {
     name: string;
     sample_key: SampleKey | null;
     objective: string;
+    market: string;
+    audience: string;
     approved_hosts: string[];
   };
   coverage_status: "completed" | "partial" | "failed";
@@ -236,6 +308,8 @@ export interface ReportData {
     peer_context_code: string | null;
     raw_observations: { agent_label: string; observed_fact: string; target_url: string; evidence_codes: string[] }[];
   }[];
+  data_coverage: DataCoverageRow[];
+  verification: VerificationSummary | null;
   metric: {
     id: string;
     title: string;

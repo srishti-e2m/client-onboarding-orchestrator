@@ -42,8 +42,8 @@ flowchart LR
   Worker --> PG
 ```
 
-- **Frontend (`frontend/`):** Warm editorial studio UI (*Fieldwork* — linen canvas, serif display headings, botanical teal & terracotta accents). Features Login, Intake, Plan Approval, Live Progress, Chaptered Report (`01 Overall` → `02 Specialist sections` → `03 Deduplication` → `04 Prioritised suggestions` → `05 Guardrails & log`), Evidence Drawer, Architecture & Limits Drawer, Follow-up Chat, `.md` export, and print CSS.
-- **Backend (`backend/`):** FastAPI with strict Pydantic v2 validation, `PBKDF2-SHA256` + signed `HS256` Bearer auth, idempotent plan approval (`HTTP 202`), SSRF domain allowlist with redirect checks, deterministic code deduplication/quarantine/ranking (`P1 → P2 → P3`), and grounded evidence-only chat.
+- **Frontend (`frontend/`):** Warm editorial studio UI (*Fieldwork* — linen canvas, serif display headings, botanical teal & terracotta accents). Features Login, **Live vs Demo** Intake (with optional authorized GA4/GSC/Revenue/Ads/Social/PageSpeed fields), Plan Approval with **`Request changes` (v1 → v2)** loop, Live Progress (with connection-blip recovery banner & Recent Audits), inline **Human Review gate (`needs_review`)**, dedicated **Failed Audit** screen (`0/4`), Chaptered Report (`01 Overall` + 10-row Business Data Coverage matrix + Reasoning & Verification → `02 Specialist sections` → `03 Deduplication` → `04 Prioritised suggestions` → `05 Guardrails & log`), Evidence Drawer, Architecture & Limits Drawer, Follow-up Chat, `.md` export, and print CSS.
+- **Backend (`backend/`):** FastAPI with strict Pydantic v2 validation, `PBKDF2-SHA256` + signed `HS256` Bearer auth, **client-level RBAC** (`account_manager` writes vs read-only `reviewer` `403` guard), idempotent plan approval (`HTTP 202`), SSRF domain allowlist with redirect checks, independent **Live mode** (`run_live_specialist()` — fresh evidence, measured wall-clock durations, retries on transient errors only, zero sample fallback) vs **Demo mode**, deterministic code deduplication/quarantine/ranking (`P1 → P2 → P3`), **Reasoning & Verification** (`verifier.py`), stale-run crash recovery (`recover_stale_runs()`), and grounded per-client report chat.
 - **Queue & Worker (two modes via `TASK_QUEUE_MODE`):**
   - `TASK_QUEUE_MODE=redis` *(default, zero overhead)*: Lightweight **Redis queue + bounded `asyncio.Semaphore` worker** (`backend/app/services/worker.py`).
   - `TASK_QUEUE_MODE=celery` *(crash-safe broker)*: **Celery 5.4 + Redis broker** (`backend/app/services/celery_app.py`) with `task_acks_late=True`, `task_reject_on_worker_lost=True`, `worker_prefetch_multiplier=1`, and hard/soft time limits. Start worker with: `celery -A app.services.celery_app worker --loglevel=info --concurrency=4`.
@@ -106,25 +106,28 @@ Enforced in code (`backend/app/services/limits.py`) and exposed live at `GET /ap
 | `GET` | `/api/samples` | Public | Seeded demo client briefs (`A` & `B`) |
 | `POST` | `/api/auth/login` | Public | Returns signed Bearer token + user profile |
 | `GET` | `/api/auth/me` | Bearer | Current signed-in user |
-| `POST` | `/api/intake` | Bearer | Validate brief, persist client & generate Plan v1 |
-| `POST` | `/api/plans/{id}/resolve-benchmark` | Bearer | Explicitly resolve missing benchmark URL |
-| `POST` | `/api/plans/{id}/approve` | Bearer | Idempotently enqueue audit (`202 Accepted` + `run_id`) |
-| `GET` | `/api/runs/{id}` | Bearer | Live progress, lane segments, relay & guardrail counters |
-| `GET` | `/api/runs/{id}/report` | Bearer | Locked merged report, findings, evidence, reviews & chat |
+| `POST` | `/api/intake` | Manager | Validate brief, persist client & generate dynamic Plan v1 (supports `live` & `demo`) |
+| `POST` | `/api/plans/{id}/request-changes` | Manager | Human review loop: regenerate Plan `v(N+1)` using reviewer feedback |
+| `POST` | `/api/plans/{id}/resolve-benchmark` | Manager | Explicitly resolve missing benchmark URL (sample or custom HTTPS URL) |
+| `POST` | `/api/plans/{id}/approve` | Manager | Idempotently enqueue audit (`202 Accepted` + `run_id`) |
+| `GET` | `/api/runs` | Bearer | List recent audit runs accessible to the signed-in user |
+| `GET` | `/api/runs/{id}` | Bearer | Live progress, lane segments, measured durations, relay & guardrail counters |
+| `POST` | `/api/runs/{id}/human-review` | Manager | Resolve paused `needs_review` decisions & lock final verified report |
+| `GET` | `/api/runs/{id}/report` | Bearer | Locked report (or explicit `failed` report), `data_coverage`, `verification`, evidence & chat |
 | `POST` | `/api/runs/{id}/findings/{fid}/review` | Bearer | Mark reviewed, flag for follow-up, or resolve flag |
 | `POST` | `/api/runs/{id}/notes` | Bearer | Save a timestamped reviewer note |
-| `POST` | `/api/runs/{id}/chat` | Bearer | Evidence-grounded follow-up question responder |
+| `POST` | `/api/runs/{id}/chat` | Bearer | Evidence-grounded per-client follow-up question responder |
 
 ---
 
 ## Connectors, Live Fetching, LLM & MCP
 
-- **Default demo mode (`LIVE_FETCH_ENABLED=false`, `LLM_PROVIDER=none`):** Uses curated public reference observations (recorded 24 Dec 2026) and deterministic summary templates so demos never break on bot-blocks or missing API keys.
-- **Social tool (`compare_social_post`):** Runs real copy & destination alignment analysis on every non-failed run (no private API needed).
-- **Live HTTP scraping (`LIVE_FETCH_ENABLED=true`):** Runs SSRF-allowlisted `httpx` + `BeautifulSoup4` read-only checks (`backend/app/services/specialists.py`, `10s` timeout, manual redirect validation). Falls back gracefully to curated notes if blocked.
+- **Live Audit Mode (`audit_mode="live"`, default for custom businesses):** Completely independent of `sample_data.py`. Every specialist (`Website`, `SEO`, `Social`, `Competitors`) runs SSRF-allowlisted `httpx` + `BeautifulSoup4` / multi-post analysis with its own timeout, transient-only retry policy, measured wall-clock duration, and fresh client-scoped evidence (`W1`, `SE1`, `SO1`, `C1`, `C2`, optional `P1CTX`). Failed tools are reported honestly as unavailable — never replaced with sample data.
+- **Demo Mode (`audit_mode="demo"`):** Transparently labeled curated showcase (`Third Wave Coffee` & `Blue Tokai`) supporting `timeout` (`3/4`), `success` (`4/4`), and `all_fail` (`0/4` failed report screen) scenarios.
+- **Genuine Business Data Coverage (`data_coverage`):** 10-row matrix covering Website structure, Technical SEO, PageSpeed, GA4 sessions, GSC clicks/impressions, Revenue, Social reach, Ads, Competitor positioning, and Conversion rate. Calculations run strictly from client-provided/authorized inputs; missing numbers are reported honestly as `unavailable` with the source required.
 - **Website Audit MCP Adapter (`MCP_SERVER_URL`):** Optional JSON-RPC 2.0 HTTP adapter (`backend/app/services/mcp_adapter.py`) restricted strictly to `MCP_ALLOWED_TOOLS` (`audit_page_structure,check_links,inspect_faqs`).
-- **Server-side Model API (`LLM_PROVIDER=openai|gemini` + key):** Optionally polishes executive summaries (`backend/app/services/llm.py`, `20s` timeout, versioned prompt files in `backend/app/prompts/`), falling back cleanly to deterministic templates on error or timeout.
-- **Paid Ads:** Explicitly marked **out of scope** (requires client OAuth tokens; never fabricated).
+- **Server-side Model API (`LLM_PROVIDER=openai|gemini` + key):** Drives dynamic planning (`planner_v1.txt`), reasoning & verification (`verifier_v1.txt`), executive summaries (`specialist_summary_v1.txt`), and grounded report chat (`report_chat_v1.txt`) with a `20s` timeout and clean deterministic fallbacks.
+- **Paid Ads & Revenue:** Never fabricated — reported as unavailable/out of scope unless authorized numbers are supplied.
 
 ---
 
@@ -219,11 +222,11 @@ client-onboarding-orchestrator/
 │   ├── app/
 │   │   ├── api/               # routes.py (REST endpoints + auth + connector status)
 │   │   ├── models/            # db_models.py (SQLAlchemy), schemas.py (Pydantic v2)
-│   │   ├── services/          # orchestrator, celery_app, worker, limits, merger, specialists, mcp_adapter, llm, auth, chat, planner, url_utils, sample_data
-│   │   └── prompts/           # planner_v1.txt, specialist_summary_v1.txt, report_chat_v1.txt
-│   ├── migrations/            # Alembic 0001_initial_schema.py
+│   │   ├── services/          # orchestrator, celery_app, worker, limits, merger, verifier, specialists, mcp_adapter, llm, auth, chat, planner, url_utils, sample_data
+│   │   └── prompts/           # planner_v1.txt, verifier_v1.txt, specialist_summary_v1.txt, report_chat_v1.txt
+│   ├── migrations/            # Alembic 0001_initial_schema.py, 0002_corrected_architecture.py
 │   ├── pytest.ini             # asyncio fixture loop scope config
-│   └── tests/                 # test_api, test_auth, test_connectors, test_limits, test_merger
+│   └── tests/                 # test_api, test_auth, test_connectors, test_limits, test_merger, test_live_architecture
 ├── seed/seed_data.py          # Idempotent client + demo user loader
 ├── .github/workflows/ci.yml   # GitHub Actions (ruff + pytest + typecheck + build)
 ├── docker-compose.yml         # frontend + backend + worker + redis + postgres

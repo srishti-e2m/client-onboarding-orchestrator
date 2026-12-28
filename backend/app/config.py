@@ -49,8 +49,8 @@ class Settings(BaseSettings):
     mcp_server_url: str = ""
     mcp_allowed_tools: str = "audit_page_structure,check_links,inspect_faqs"
 
-    # Demo mode uses curated public reference observations for instant deterministic demos.
-    # Set LIVE_FETCH_ENABLED=true to attempt read-only HTTPS checks against approved hosts.
+    # Live audit mode always runs real read-only SSRF-safe HTTP checks against approved hosts.
+    # Demo mode uses curated public reference observations for instant deterministic walkthroughs.
     live_fetch_enabled: bool = False
     demo_speed_multiplier: float = 1.0
 

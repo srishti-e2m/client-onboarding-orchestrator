@@ -10,6 +10,7 @@ from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app.services.auth import ensure_demo_users
 from app.services.limits import public_limits_snapshot
+from app.services.orchestrator import recover_stale_runs
 
 
 @asynccontextmanager
@@ -25,6 +26,7 @@ async def lifespan(_app: FastAPI):
         ensure_demo_users(db)
     finally:
         db.close()
+    await recover_stale_runs()
     yield
 
 

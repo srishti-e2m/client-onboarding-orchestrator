@@ -60,3 +60,10 @@ PostgreSQL (SQLAlchemy 2.0 + Alembic migrations):
 3. Approve with **Force Social timeout twice** → HTTP `202`, 4 overlapping lanes, `REQ-001` returns `E2`, Social exhausts 1 retry cap and closes as unknown.
 4. Report shows **Partial (`3/4`)**, chaptered `01–05` layout, `3 → 2` merged proof, `E1` drawer, and grounded chat refusing ad spend.
 5. Reset → Blue Tokai → **All succeed** → `4/4`, `4 → 3` actions (`32%` headline, `50%` step loss).
+
+## 10. Corrected real-client architecture (PR #4)
+- **Live vs Demo separation:** `audit_mode="live"` runs independently for any public HTTPS business with zero `sample_data.py` inheritance, fresh captured evidence (`W1`/`SE1`/`SO1`/`C1`/`C2`), measured wall-clock durations, and transient-only retries. `audit_mode="demo"` stays transparently labeled for curated walkthroughs and adds an `all_fail` (`0/4`) scenario.
+- **Database-only settlement:** `settle_run()` reads strictly from persisted `Task.raw_observation_json` — failed live tools never substitute sample observations, and `0/4` failure locks an explicit `Report(coverage_status="failed")` rendered on a dedicated Failed Audit screen (never "Complete Report").
+- **Human loops & RBAC:** Added `POST /api/plans/{id}/request-changes` (`Plan v1 → v2` on the same client), Reasoning & Verification (`app/services/verifier.py`) triggering `needs_review` + `POST /api/runs/{id}/human-review` when disagreements or partial live decisions arise, `recover_stale_runs()` on boot, and client-level access checks (`owner_user_id` + `403` for read-only `reviewer` on writes).
+- **Genuine business data matrix:** 10-row `data_coverage` table computes rates strictly from client-provided/authorized metrics (GA4, GSC, Revenue, Ad spend, Social reach, PageSpeed) and explicitly reports blank fields as `unavailable` with the required source.
+- **Additive schema migration:** `backend/migrations/versions/0002_corrected_architecture.py` adds all new columns idempotently and widens evidence code columns to `VARCHAR(24)` on PostgreSQL.
